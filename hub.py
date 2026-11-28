@@ -35,7 +35,7 @@ RETIRED = {'pi': {'name': 'Pi（历史成员）'}}
 # Exact static allowlist: the browser can load these files and nothing else from web/.
 WEB_FILES = {'index.html': 'text/html', 'app.css': 'text/css',
              **{f'js/{name}.js': 'text/javascript' for name in
-                ('util', 'themes', 'state', 'sidebar', 'capture', 'stage', 'chat', 'panels', 'flow', 'settings', 'main')}}
+                ('util', 'themes', 'state', 'sidebar', 'capture', 'stage', 'chat', 'group', 'panels', 'flow', 'settings', 'main')}}
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
        "media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 # Window capture happens in the page itself (getDisplayMedia); every other device stays off.
@@ -433,8 +433,47 @@ def continuation(st, aid):
         action, instruction = 'paused_wait', '暂停新工作，在安全步骤释放占用并继续 listen 等待恢复。'
     elif own:
         action, instruction = 'execute', '按 task_ids 读取自己的任务摘要并执行或报告受阻；已读消息不代表任务已完成。'
-    return {'action': action, 'instruction': instruction, 'task_ids': own[:30] if action == 'execute' else [],
+    reviews = review_queue(st, aid) if action in ('listen', 'execute') else []
+    if action == 'listen' and reviews:
+        action, instruction = 'review', '按 task_ids 读取待审查任务，核对交付与验收条件后 review pass|fail；证据不足先向主管提问。'
+    ids = own if action == 'execute' else reviews if action == 'review' else []
+    return {'action': action, 'instruction': instruction, 'task_ids': ids[:30], 'review_ids': reviews[:30],
             'listen_argv': [*command_prefix(), 'listen', '--agent', aid, '--session', sid, '--timeout', '50']}
+
+
+def review_queue(st, aid):
+    """Tasks waiting for this member's verdict, limited to tasks it may already read."""
+    lead, members = st['lead'], st['session']['participants']
+    reviewers = [a for a in members if st['agents'].get(a, {}).get('role') == 'reviewer' and a != lead]
+    scope, _ = agent_scope(st, aid)
+    def assigned(t):
+        if t['owner'] == aid or t['state'] != '待审查': return False
+        if t.get('reviewer'): return t['reviewer'] == aid
+        return aid in reviewers if reviewers else aid == lead
+    return [t['id'] for t in scope if assigned(t)]
+
+
+def coordination(st, *, stale_seconds=900):
+    """Lead-only, source-backed checklist of tasks that need a decision to keep work flowing."""
+    members, current = st['session']['participants'], time.time()
+    def age(t):
+        last = ([t] + t['log'])[-1]['ts']
+        try: return current - datetime.fromisoformat(last).timestamp()
+        except (TypeError, ValueError): return 0
+    open_tasks = [t for t in st['tasks'] if t['state'] != '已完成']
+    agents = st['agents']
+    items = {
+        'awaiting_review': [t['id'] for t in open_tasks if t['state'] == '待审查'],
+        'rework': [t['id'] for t in open_tasks if t['state'] == '被打回'],
+        'blocked': [t['id'] for t in open_tasks if t['state'] == '受阻'],
+        'needs_reassignment': [t['id'] for t in open_tasks if t['owner'] not in members or agents.get(t['owner'], {}).get('detached')],
+        'stale': [t['id'] for t in open_tasks if t['state'] in ('待办', '进行中') and t['ready'] and age(t) >= stale_seconds],
+        'unresponsive_members': [aid for aid, a in agents.items() if a['enabled'] and a.get('needs_attention') and aid != st['lead']],
+    }
+    items['open'] = len(open_tasks)
+    items['done'] = len(st['tasks']) - len(open_tasks)
+    items['all_done'] = bool(st['tasks']) and not open_tasks
+    return items
 
 
 def command_prefix():
@@ -628,6 +667,7 @@ def agent_context(st, aid, *, since=-1, task_id=None, offset=0, task_limit=30,
     if aid == st['lead']:
         result['team_health'] = {key: {k: a.get(k) for k in ('last_read', 'needs_attention', 'detached')}
                                  for key, a in st['agents'].items() if a['enabled']}
+        result['coordination'] = coordination(st)
     if full and task_id:
         result['task_brief'] = {k: v for k, v in tasks[0].items() if k != 'log'}
     return result
@@ -809,6 +849,12 @@ def post(payload, human=False):
         if typ == 'ack':
             if payload.get('reply_to') not in {m['id'] for m in pending(msgs, sid, who)}:
                 raise Reject('确认对象无效、未发给自己或已经确认')
+        elif payload.get('reply_to') is not None:
+            if typ not in ('say', 'plan', 'question', 'answer', 'decision', 'intervention'): raise Reject('reply_to 仅用于对话消息引用回复')
+            quoted = next((m for m in st['messages'] if m['id'] == payload['reply_to']), None)
+            if not quoted: raise Reject('引用的消息不存在于本会话')
+            if not human and who in st['agents'] and quoted['id'] not in {m['id'] for m in agent_scope(st, who)[1]}:
+                raise Reject('只能引用自己可读范围内的消息')
         for field in ('summary', 'result', 'verification', 'blockers'):
             if field in payload:
                 if typ not in ('task', 'progress', 'done', 'review', 'blocked'):
@@ -1115,6 +1161,15 @@ def library_action(data):
         return result
 
 
+def change_mark():
+    """Cheap fingerprint of persisted collaboration state; presence heartbeats are excluded on purpose."""
+    parts = []
+    for path in (BOARD, DATA / '.library.json'):
+        try: info = path.stat(); parts.append(f'{info.st_size}.{info.st_mtime_ns}')
+        except OSError: parts.append('-')
+    return ':'.join(parts)
+
+
 def read_state(sid=None, limit=300):
     with transaction():
         cfg, msgs = config(), load()
@@ -1138,7 +1193,21 @@ def read_state(sid=None, limit=300):
         for m in st['messages']:
             if m['type'] == 'ack':
                 st['receipts'].setdefault(m['reply_to'], []).append(m['from'])
+        # Per-member read position (board index) from each listener's own cursor; display only.
+        st['read_cursors'] = {}
+        for aid in st['agents']:
+            cursor = DATA / '.seen' / f'{sid}.{aid}.txt'
+            try: st['read_cursors'][aid] = int(cursor.read_text())
+            except (OSError, ValueError): pass
+        st['coordination'] = coordination(st)
+        last_talk = {}
+        for m in msgs:
+            if m['type'] in ('say', 'plan', 'question', 'answer', 'decision', 'intervention', 'task', 'done', 'review'):
+                last_talk[m['session']] = {'from': m.get('from'), 'type': m['type'], 'body': m.get('body', '')[:80], 'ts': m['ts']}
+        for key, item in activity.items():
+            if key in last_talk: item['last'] = last_talk[key]
         st['messages'] = st['messages'][-limit:]
+        st['change_mark'] = change_mark()
         st.update({'csrf': TOKEN, 'app': 'agents-talk', 'version': 2, 'app_version': VERSION,
                    'root': str(ROOT), 'server_time': now(), 'revision': len(msgs)})
         all_agents = session_agents(cfg, {})
@@ -1182,6 +1251,13 @@ class Handler(BaseHTTPRequestHandler):
             elif path == '/api/state':
                 limit = min(10000, max(1, int(q.get('limit', ['300'])[0])))
                 self.send(200, read_state(sid, limit))
+            elif path == '/api/changes':
+                # Long poll on file metadata only: wakes the panel as soon as the board or library changes.
+                mark = q.get('mark', [''])[0]
+                deadline = time.monotonic() + max(.5, min(float(q.get('timeout', ['3'])[0]), 25))
+                while change_mark() == mark and time.monotonic() < deadline: time.sleep(.12)
+                current = change_mark()
+                self.send(200, {'changed': current != mark, 'mark': current})
             elif path == '/api/context':
                 aid = q.get('agent', [''])[0]
                 with transaction():
@@ -1405,7 +1481,7 @@ def main():
                         elif args.cmd == 'tasks': result = [t for t in result['tasks'] if not args.task or t['id'] == args.task]
                         elif args.cmd == 'status': result.pop('messages')
                 if not waiting or feed or result.get('pending_interventions') or result['session']['status'] == 'ended' or not result.get('participation', {}).get('enabled', True): break
-                if args.cmd == 'listen' and result['continuation']['action'] in ('execute', 'exit'): break
+                if args.cmd == 'listen' and result['continuation']['action'] in ('execute', 'review', 'exit'): break
                 if time.monotonic() >= deadline:
                     if args.cmd == 'listen':
                         result = {k: result[k] for k in ('session', 'agent', 'continuation', 'pending_interventions', 'team_health') if k in result}

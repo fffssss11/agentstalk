@@ -11,10 +11,13 @@ function markSeen() {
   const count=activityOf(selected).messages||0;
   if(seenCounts[selected]!==count){seenCounts[selected]=count;writeJSON(SEEN_KEY,seenCounts);}
 }
-function hasNews(s) {const count=activityOf(s.id).messages||0;return s.id!==selected&&seenCounts[s.id]!=null&&count>seenCounts[s.id];}
+function hasNews(s) {return unreadCount(s)>0;}
+function unreadCount(s) {const count=activityOf(s.id).messages||0;return s.id!==selected&&seenCounts[s.id]!=null?Math.max(0,count-seenCounts[s.id]):0;}
+// Chat-list preview: "名字：最新一句" like a group chat, falling back to nothing for empty sessions.
+function lastPreview(s) {const last=activityOf(s.id).last;if(!last)return '';return (last.from==='human'?'你':name(last.from))+'：'+String(last.body||'').replace(/```[\s\S]*?```/g,'[代码]').replace(/\s+/g,' ').trim();}
 function sessionRow(s) {
-  const meta=sessionMeta(s.id), active=s.id===selected;
-  return `<div class="session-row ${active?'active':''}" data-session-row="${esc(s.id)}"><button class="session-item" type="button" data-session="${esc(s.id)}" ${active?'aria-current="page"':''} title="${esc(sessionTitle(s))} · ${esc(statuses[s.status]||s.status)}"><span class="st-dot" data-status="${esc(s.status)}" aria-hidden="true"></span><span class="label">${esc(sessionTitle(s))}</span>${meta.pinned?icon('pin','xs pin'):''}${hasNews(s)?'<span class="new-dot" title="有新动态"></span><span class="sr-only">有新动态</span>':''}</button><button class="icon-btn xs session-more" type="button" data-session-menu="${esc(s.id)}" aria-label="${esc(sessionTitle(s))} 的操作" aria-haspopup="menu"><svg class="i sm"><use href="#i-more"/></svg></button></div>`;
+  const meta=sessionMeta(s.id), active=s.id===selected, unread=unreadCount(s), preview=lastPreview(s);
+  return `<div class="session-row ${active?'active':''}${preview?' has-preview':''}" data-session-row="${esc(s.id)}"><button class="session-item" type="button" data-session="${esc(s.id)}" ${active?'aria-current="page"':''} title="${esc(sessionTitle(s))} · ${esc(statuses[s.status]||s.status)}"><span class="st-dot" data-status="${esc(s.status)}" aria-hidden="true"></span><span class="label">${esc(sessionTitle(s))}</span>${meta.pinned?icon('pin','xs pin'):''}${unread?`<span class="new-dot unread-count" title="${unread} 条新动态">${unread>99?'99+':unread}</span><span class="sr-only">${unread} 条新动态</span>`:''}${preview?`<span class="session-preview">${esc(preview)}</span>`:''}</button><button class="icon-btn xs session-more" type="button" data-session-menu="${esc(s.id)}" aria-label="${esc(sessionTitle(s))} 的操作" aria-haspopup="menu"><svg class="i sm"><use href="#i-more"/></svg></button></div>`;
 }
 function renderSidebar() {
   if(!state)return;
@@ -22,7 +25,7 @@ function renderSidebar() {
   const query=$('session-search').value.trim().toLocaleLowerCase();
   const sessions=[...state.sessions].sort((a,b)=>String(sessionTime(b)).localeCompare(String(sessionTime(a))));
   const matches=s=>!query||sessionTitle(s).toLocaleLowerCase().includes(query)||(projectById(sessionProject(s.id))?.name||'').toLocaleLowerCase().includes(query);
-  const key=JSON.stringify([query,selected,showArchived,[...openProjects],currentProject,uiView,sessions.map(s=>[s.id,s.status,sessionTitle(s),sessionMeta(s.id),activityOf(s.id).messages,sessionTime(s),hasNews(s)]),libraryProjects()]);
+  const key=JSON.stringify([query,selected,showArchived,[...openProjects],currentProject,uiView,sessions.map(s=>[s.id,s.status,sessionTitle(s),sessionMeta(s.id),activityOf(s.id).messages,sessionTime(s),unreadCount(s),lastPreview(s)]),libraryProjects()]);
   if(key===sidebarKey)return;
   sidebarKey=key;
   const live=sessions.filter(s=>!sessionMeta(s.id).archived);
@@ -92,7 +95,7 @@ async function deleteProject(pid) {
   if(await libraryWrite({action:'project_delete',project:pid},'项目已删除，会话已移回列表')){
     openProjects.delete(pid);writeJSON('agents-talk.open-projects',[...openProjects]);
     $('project-dialog').close();
-    if(uiView==='project'&&currentProject===pid)setView('live');
+    if(uiView==='project'&&currentProject===pid)setView(homeView());
   }
 }
 
@@ -196,7 +199,7 @@ $('session-form').onsubmit=async e=>{
   if($('new-session-project').value)data.project=$('new-session-project').value;
   try {
     const r=await sessionAPI(op,data);
-    if(isCurrent(op)) {$('session-dialog').close();$('session-form').reset();switchSession(r.session,{view:'live'});}
+    if(isCurrent(op)) {$('session-dialog').close();$('session-form').reset();switchSession(r.session,{view:homeView()});}
   } catch(err) {if(isCurrent(op))errorAt('session-form-error',err.message);}
   finally {creating=false;endOperation(op);}
 };
@@ -238,7 +241,7 @@ narrowNavigation.addEventListener('change',e=>{if(!e.matches)closeNav();});
 
 // Sidebar clicks.
 $('sidebar').addEventListener('click',e=>{
-  const session=e.target.closest('[data-session]');if(session){closeNav();if(session.dataset.session!==selected||uiView==='project')switchSession(session.dataset.session,{view:uiView==='project'?'live':null});return;}
+  const session=e.target.closest('[data-session]');if(session){closeNav();if(session.dataset.session!==selected||uiView==='project')switchSession(session.dataset.session,{view:uiView==='project'?homeView():null});return;}
   const menu=e.target.closest('[data-session-menu]');if(menu){sessionMenu(menu,menu.dataset.sessionMenu);return;}
   const toggle=e.target.closest('[data-project-toggle]');
   if(toggle){const pid=toggle.dataset.projectToggle;if(openProjects.has(pid))openProjects.delete(pid);else openProjects.add(pid);writeJSON('agents-talk.open-projects',[...openProjects]);sidebarKey='';renderSidebar();return;}
@@ -281,7 +284,7 @@ $('pop').addEventListener('submit',async e=>{
   closePop();await libraryWrite({action:'session_update',session:sid,title},title.trim()?'已重命名':'已恢复原名');
 });
 $('project-page').addEventListener('click',e=>{
-  const open=e.target.closest('[data-open-session]');if(open){switchSession(open.dataset.openSession,{view:'live'});return;}
+  const open=e.target.closest('[data-open-session]');if(open){switchSession(open.dataset.openSession,{view:homeView()});return;}
   const newIn=e.target.closest('[data-project-new-session]');if(newIn){openSessionDialog(newIn.dataset.projectNewSession);return;}
   const edit=e.target.closest('[data-project-edit]');if(edit)openProjectDialog(edit.dataset.projectEdit);
 });

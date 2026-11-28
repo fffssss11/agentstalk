@@ -14,6 +14,7 @@
   <script src="/js/capture.js" defer></script>
   <script src="/js/stage.js" defer></script>
   <script src="/js/chat.js" defer></script>
+  <script src="/js/group.js" defer></script>
   <script src="/js/panels.js" defer></script>
   <script src="/js/flow.js" defer></script>
   <script src="/js/settings.js" defer></script>
@@ -126,7 +127,8 @@
         <span id="session-status" class="status-pill" data-status="loading" role="status">等待连接</span>
         <button class="chip-btn" id="mode-chip" type="button" title="协作设置"><span id="mode-chip-text">协作设置</span></button>
         <nav class="seg view-tabs" id="view-tabs" role="tablist" aria-label="视图">
-          <button role="tab" type="button" id="live-open" data-view="live" aria-selected="true"><svg class="i sm"><use href="#i-live"/></svg><span>现场</span></button>
+          <button role="tab" type="button" id="chat-open" data-view="chat" aria-selected="true"><svg class="i sm"><use href="#i-message"/></svg><span>群聊</span></button>
+          <button role="tab" type="button" id="live-open" data-view="live" aria-selected="false" tabindex="-1"><svg class="i sm"><use href="#i-live"/></svg><span>现场</span></button>
           <button role="tab" type="button" id="workflow-open" data-view="flow" aria-selected="false" tabindex="-1"><svg class="i sm"><use href="#i-flow"/></svg><span>流程</span></button>
           <button role="tab" type="button" id="records-open" data-view="records" aria-selected="false" tabindex="-1"><svg class="i sm"><use href="#i-book"/></svg><span>记录</span></button>
         </nav>
@@ -179,6 +181,7 @@
               <span class="sp"></span>
               <button class="icon-btn sm" id="side-close" type="button" aria-label="收起右侧面板"><svg class="i sm"><use href="#i-x"/></svg></button>
             </div>
+            <div class="chat-controls" id="chat-controls" role="toolbar" aria-label="协作控制"><span class="chat-controls-text" id="chat-controls-text"></span></div>
 
             <section class="pane" id="conversation" role="tabpanel" aria-labelledby="conversation-nav" tabindex="-1">
               <div class="chat-tools">
@@ -233,10 +236,12 @@
                 </div>
                 <div id="composer-notice" class="composer-notice" hidden></div>
                 <p id="draft-storage-notice" class="composer-notice" role="status" hidden>浏览器本地存储不可用或空间不足。草稿只保留在当前页面，刷新或关闭可能丢失；已发布的消息不受影响。</p>
+                <div id="reply-preview" class="reply-preview" hidden><svg class="i xs" aria-hidden="true"><use href="#i-message"/></svg><span id="reply-preview-text"></span><button class="icon-btn xs" id="reply-cancel" type="button" aria-label="取消引用"><svg class="i xs"><use href="#i-x"/></svg></button></div>
                 <div class="box">
+                  <div id="mention-pop" class="mention-pop" role="listbox" aria-label="选择要 @ 的成员" hidden></div>
                   <div id="attachment-list" class="attach-tray" aria-label="待发送附件"></div>
                   <label for="message-body" class="sr-only">消息或媒体任务需求</label>
-                  <textarea id="message-body" rows="2" placeholder="写下需求或补充说明…"></textarea>
+                  <textarea id="message-body" rows="2" placeholder="写下需求或补充说明，输入 @ 选择成员…" aria-autocomplete="list" aria-controls="mention-pop"></textarea>
                   <div class="box-foot">
                     <button type="button" class="icon-btn sm" id="attach-button" aria-label="添加附件" title="添加附件（也可粘贴或拖入）"><svg class="i sm"><use href="#i-clip"/></svg></button>
                     <input id="file-input" type="file" multiple hidden>
@@ -286,6 +291,16 @@
               </div>
             </section>
           </aside>
+
+          <aside class="group-info" id="group-info" aria-label="群信息">
+            <div class="gi-head"><strong>群信息</strong><span class="sp"></span><button class="icon-btn sm" id="group-info-close" type="button" aria-label="收起群信息"><svg class="i sm"><use href="#i-x"/></svg></button></div>
+            <div class="gi-scroll">
+              <section class="gi-card" aria-labelledby="gi-notice-title"><h3 id="gi-notice-title">群公告</h3><div id="gi-notice" class="gi-notice"></div></section>
+              <section class="gi-card" aria-labelledby="gi-progress-title"><h3 id="gi-progress-title">任务进度</h3><div id="gi-progress"></div></section>
+              <section class="gi-card" aria-labelledby="gi-todo-title"><h3 id="gi-todo-title">需要处理</h3><div id="gi-todo" class="gi-todo"></div></section>
+              <section class="gi-card" aria-labelledby="gi-members-title"><h3 id="gi-members-title">群成员 <span id="gi-member-count" class="count-badge">0</span></h3><div id="gi-members" class="gi-members"></div></section>
+            </div>
+          </aside>
         </section>
 
         <section class="view view-flow" id="view-flow" aria-label="任务流程" hidden>
@@ -330,8 +345,8 @@
     </main>
 
     <nav class="mobile-tabs" id="mobile-tabs" aria-label="窄屏导航">
-      <button type="button" data-m="live" aria-current="page"><svg class="i"><use href="#i-live"/></svg><span>现场</span></button>
-      <button type="button" data-m="chat"><svg class="i"><use href="#i-message"/></svg><span>对话</span></button>
+      <button type="button" data-m="chat" aria-current="page"><svg class="i"><use href="#i-message"/></svg><span>群聊</span></button>
+      <button type="button" data-m="live"><svg class="i"><use href="#i-live"/></svg><span>现场</span></button>
       <button type="button" data-m="tasks"><svg class="i"><use href="#i-tasks"/></svg><span>任务</span></button>
       <button type="button" data-m="members"><svg class="i"><use href="#i-users"/></svg><span>成员</span></button>
       <button type="button" data-m="flow"><svg class="i"><use href="#i-flow"/></svg><span>流程</span></button>

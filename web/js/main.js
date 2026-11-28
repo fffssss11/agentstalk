@@ -1,16 +1,31 @@
 'use strict';
 // Orchestration: views, side panel, top bar, render loop and keyboard shortcuts.
-let uiView='live', sideTab='chat';
+// 群聊 (chat) is the home view: one group conversation plus a group-info column.
+// 现场 (live) keeps the window wall for when the human wants to watch screens.
+let sessionView=readStorage('agents-talk.view')==='live'?'live':'chat';
+let uiView=sessionView, sideTab='chat';
+const homeView=()=>sessionView;
 
+// Session controls live in the stage dock in 现场 and in the chat column's strip in 群聊.
+// The buttons are moved, not copied, so ids, handlers and disabled state stay single-sourced.
+const CONTROL_IDS=['pause-resume','intervene-open','finish-session'];
+const controlSlots=new Map(CONTROL_IDS.map(id=>{const slot=document.createComment(id);$(id).before(slot);return [id,slot];}));
+function placeControls(view) {
+  for(const id of CONTROL_IDS){const b=$(id);if(view==='live')controlSlots.get(id).after(b);else $('chat-controls').append(b);}
+}
 function setView(view) {
-  if(!['live','flow','records','project'].includes(view))view='live';
+  if(!['chat','live','flow','records','project'].includes(view))view=sessionView;
+  if(view==='chat'||view==='live'){sessionView=view;writeStorage('agents-talk.view',view);}
   uiView=view;$('app').dataset.view=view;
   for(const b of $$('#view-tabs [data-view]')){const on=b.dataset.view===view;b.setAttribute('aria-selected',String(on));b.tabIndex=on?0:-1;}
-  for(const [id,name] of [['view-live','live'],['view-flow','flow'],['view-records','records'],['view-project','project']])$(id).hidden=view!==name;
+  for(const [id,names] of [['view-live',['live','chat']],['view-flow',['flow']],['view-records',['records']],['view-project',['project']]])$(id).hidden=!names.includes(view);
   if(view!=='live')closePop();
   const phone=$('app').dataset.mtab;
-  if(phoneLayout.matches&&view==='flow')setMobileTabState('flow');
-  else if(phoneLayout.matches&&view!=='live'&&phone==='flow')setMobileTabState('live');
+  if(view==='flow')setMobileTabState('flow');
+  else if(view==='live')setMobileTabState('live');
+  else if(phone==='live'||phone==='flow')setMobileTabState(sideTab);
+  placeControls(view);
+  if(view==='chat')renderGroupInfo();
   sidebarKey='';
   if(state&&state.session.id===selected){
     if(view==='flow')renderFlow();
@@ -25,7 +40,7 @@ function setSideTab(tab) {
   sideTab=tab;writeStorage('agents-talk.side-tab',tab);
   for(const b of $$('.side-tab[data-tab]')){const on=b.dataset.tab===tab;b.setAttribute('aria-selected',String(on));b.tabIndex=on?0:-1;}
   $('conversation').hidden=tab!=='chat';$('task-panel').hidden=tab!=='tasks';$('members-panel').hidden=tab!=='members';
-  if(phoneLayout.matches)setMobileTabState(tab);
+  if(phoneLayout.matches||uiView==='chat')setMobileTabState(tab);
 }
 function setSidePanel(open) {
   $('app').dataset.side=open?'open':'closed';writeStorage('agents-talk.side',open?'open':'closed');
@@ -39,9 +54,9 @@ function setMobileTabState(tab) {
 function setMobileTab(tab) {
   setMobileTabState(tab);
   if(tab==='flow'){setView('flow');return;}
-  if(uiView!=='live')setView('live');
-  if(tab!=='live')setSideTab(tab);
-  else requestAnimationFrame(()=>layoutStage());
+  if(tab==='live'){setView('live');requestAnimationFrame(()=>layoutStage());return;}
+  if(uiView!=='chat')setView('chat');
+  setSideTab(tab);
 }
 function resetSessionViews() {
   messageNodes.clear();$('messages').replaceChildren();openOverrides.clear();chatBaseline=null;$('pinned').replaceChildren();
@@ -49,6 +64,7 @@ function resetSessionViews() {
   $('records-list').replaceChildren();recordsKey='';recordsOpen.clear();
   $('stage-grid').replaceChildren();stageSpeakers=null;newTaskFlags.clear();uiMain='';uiPinned=false;
   taskOpen.clear();sidebarKey='';notifyBaseline=null;$('agent-list').replaceChildren();
+  groupKey='';replyTo=null;renderReply();closeMention();
 }
 function renderTopbar() {
   if(!state)return;
@@ -115,6 +131,7 @@ function render() {
   const key=JSON.stringify([state.revision,selected,limit,$('search-input').value,$('agent-filter').value,chatFilter,detailMode]);
   if(key!==renderKey) {renderMessages(); renderTasks(); renderCapabilities(); renderUsage(); renderKey=key;}
   renderActivity();
+  renderGroupInfo();
   if(uiView==='records')renderRecords();
   if(uiView==='project')renderProjectPage();
   renderInstances();
@@ -169,7 +186,7 @@ document.addEventListener('keydown',e=>{
   }
   if(dialog||typing||e.ctrlKey||e.metaKey)return;
   if(e.key==='Escape'){
-    if(!$('pop').hidden)return;
+    if(!$('pop').hidden||!$('mention-pop').hidden)return;
     if(!$('settings-drawer').hidden){closeSettings();return;}
     if(uiLayout!=='gallery'&&uiView==='live'){setLayout('gallery');}
     return;
@@ -186,7 +203,7 @@ document.addEventListener('keydown',e=>{
 (()=>{
   if(readStorage('agents-talk.sidebar')==='closed'&&!narrowNavigation.matches)$('app').dataset.sidebar='closed';
   if(readStorage('agents-talk.side')==='closed')setSidePanel(false);
-  setMobileTabState('live');
+  setView(sessionView);
   const savedTab=readStorage('agents-talk.side-tab');
   if(['chat','tasks','members'].includes(savedTab)&&!phoneLayout.matches)setSideTab(savedTab);
   setDetailMode(detailMode,{persist:false});

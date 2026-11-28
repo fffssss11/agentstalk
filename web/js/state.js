@@ -137,7 +137,7 @@ function activityOf(sid) {return state?.session_activity?.[sid]||{};}
 function updateConnection(ok, msg='') {
   connected=ok; $('connection-status').classList.toggle('disconnected',!ok);
   $('connection-status').classList.toggle('connected',ok);
-  $('connection-status').querySelector('span').textContent=ok?'实时同步 · 1 秒':'连接中断';
+  $('connection-status').querySelector('span').textContent=ok?(state?.change_mark?'实时推送':'实时同步 · 1 秒'):'连接中断';
   $('connection-error').hidden=ok; $('connection-error-text').textContent=msg;
   $('sync-label').textContent=ok?'同步于 '+new Date().toLocaleTimeString('zh-CN'):'恢复后自动同步';
   updateComposer();
@@ -147,6 +147,7 @@ function updateConnection(ok, msg='') {
 }
 function sync({fresh=false}={}) {
   if(fresh && activeSync) {activeSync.controller.abort(); activeSync=null;}
+  if(changeWait){changeWait.abort();changeWait=null;}
   if(activeSync) return activeSync.promise;
   clearTimeout(timer);
   const run={...snapshot(),controller:new AbortController()};
@@ -170,10 +171,22 @@ function sync({fresh=false}={}) {
       updateConnection(false,'暂时无法同步：'+e.message+'。输入内容会保留，正在自动重连。');
       return false;
     } finally {
-      if(activeSync===run) {activeSync=null;timer=setTimeout(()=>sync(),1000);}
+      if(activeSync===run) {activeSync=null;scheduleSync();}
     }
   })();
   return run.promise;
+}
+// Realtime: wait on the server's change marker (wakes within ~0.1 s of a new event);
+// fall back to plain 1 s polling whenever the long poll is unavailable.
+let changeWait=null, pushReady=true;
+function scheduleSync() {
+  clearTimeout(timer);changeWait?.abort();changeWait=null;
+  const mark=state?.change_mark, generation=pollingGeneration;
+  if(!pushReady||!connected||!mark){timer=setTimeout(()=>sync(),1000);return;}
+  const wait=new AbortController();changeWait=wait;
+  api('/api/changes?mark='+encodeURIComponent(mark)+'&timeout=3',undefined,{signal:AbortSignal.any([wait.signal,AbortSignal.timeout(9000)])})
+    .then(()=>{if(changeWait===wait){changeWait=null;if(generation===pollingGeneration)sync();}})
+    .catch(()=>{if(changeWait!==wait)return;changeWait=null;timer=setTimeout(()=>sync(),1000);});
 }
 function switchSession(id, {view=null}={}) {
   closeNav();closePop();
@@ -185,7 +198,7 @@ function switchSession(id, {view=null}={}) {
   $('export-format').value='';
   $('message-body').value=draft.body;
   errorAt('composer-error');renderAttachments();
-  if(view||uiView==='project')setView(view||'live');
+  if(view||uiView==='project')setView(view||homeView());
   connected=false;updateComposer();sync({fresh:true});
 }
 function saveDraft() {if(selected) {draft.body=$('message-body').value;writeStorage('agents-talk.draft.'+selected,draft.body);}}

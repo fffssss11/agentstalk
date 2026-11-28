@@ -94,7 +94,7 @@ const fakeCapture=()=>{
   await page.screenshot({path:path.join(shots,'project-desktop-qa.png')});
   await page.locator(`[data-project-menu="${project.id}"]`).click();await page.locator('#pop [data-project-delete]').click();
   await page.locator('#confirm-ok').click();await settle(page);
-  await page.waitForFunction(()=>document.querySelector('#app').dataset.view==='live');
+  await page.waitForFunction(()=>document.querySelector('#app').dataset.view==='chat','leaving a project returns to the group-chat home view');
   st=await state();assert.equal(st.library.projects.length,0);
   assert.deepEqual(st.library.sessions[sid],{title:'项目内会话 · 改名'},'deleting a project keeps the panel label, drops the project link');
   assert(await page.locator(`#session-list [data-session="${sid}"]`).isVisible(),'sessions of a deleted project become standalone');
@@ -127,7 +127,8 @@ const fakeCapture=()=>{
   await page.emulateMedia({colorScheme:'light'});
   console.log('PASS themes: quick switch, persistence, follow system, custom colours, import, font size');
 
-  // Live capture with a fake window stream.
+  // Live capture with a fake window stream (the 现场 view; 群聊 is the home view).
+  await page.locator('#live-open').click();await page.waitForFunction(()=>document.querySelector('#app').dataset.view==='live');
   await page.locator('#stage-grid [data-tile="codex"] [data-tile-act="bind"]').click();
   await page.waitForFunction(()=>document.querySelector('#stage-grid [data-tile="codex"]').dataset.cap==='live');
   assert(await page.locator('#stage-grid [data-tile="codex"] video').isVisible());
