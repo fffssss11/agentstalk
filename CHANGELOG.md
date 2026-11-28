@@ -10,6 +10,8 @@
 - `listen` 在有待自己验收的任务时立即返回 `continuation.action=review`；`continuation.review_ids` 始终列出待验收任务。主管上下文新增 `coordination` 清单。
 - 对话消息支持 `--reply-to` 引用，非对话类型、不存在或不可读的消息编号会被拒绝。
 - 任务面板只记住手动展开或收起的任务；任务转入「需要关注」时自动展开，不再沿用之前渲染时的收起状态。
+- `maintain.py status` 与源码包比较变化，不再误选同一版本、时间更新的 Windows 便携包。
+- README 与英文版改为链接 0.3.0 Release 附件中的 60 秒展示片；发布说明与第三方声明补充了这段视频的说明。
 
 ## 0.3.0
 
