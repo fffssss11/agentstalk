@@ -182,7 +182,16 @@ try {
         # Windows command-line parsing requires doubled trailing backslashes
         # before the closing quote, including a directory ending in a separator.
         $serverArguments = ($serverArguments | ForEach-Object { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }) -join ' '
-        $serverProcess = Start-Process -FilePath $pythonPath -ArgumentList $serverArguments -WorkingDirectory $projectRoot -WindowStyle Hidden -RedirectStandardOutput (Join-Path $runtimePath ($serverStem + '.log')) -RedirectStandardError (Join-Path $runtimePath ($serverStem + '-error.log')) -PassThru
+        # Start-Process with -Redirect* creates the child with handle inheritance on, so a
+        # caller capturing this script's output through a pipe would wait until the service
+        # stopped. Start it plainly (no inherited handles) and let hub.py open its own logs.
+        $env:AGENTS_TALK_STDOUT_LOG = Join-Path $runtimePath ($serverStem + '.log')
+        $env:AGENTS_TALK_STDERR_LOG = Join-Path $runtimePath ($serverStem + '-error.log')
+        try {
+            $serverProcess = Start-Process -FilePath $pythonPath -ArgumentList $serverArguments -WorkingDirectory $projectRoot -WindowStyle Hidden -PassThru
+        } finally {
+            Remove-Item Env:AGENTS_TALK_STDOUT_LOG, Env:AGENTS_TALK_STDERR_LOG -ErrorAction SilentlyContinue
+        }
         $serverProcess.Id | Set-Content -LiteralPath (Join-Path $runtimePath ($serverStem + '.pid'))
         $startupClock = [System.Diagnostics.Stopwatch]::StartNew()
         while ($startupClock.Elapsed.TotalSeconds -lt 30) {

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import html
+import io
 import hashlib
 import json
 import mimetypes
@@ -1497,5 +1498,19 @@ def main():
         stack.close()
     return 0
 
+def redirect_standard_streams():
+    """Write stdout/stderr to the log files a detached launcher named."""
+    # The Windows launcher starts the service without handle inheritance so a caller
+    # capturing its output is never held open; the service then opens its own logs.
+    for name, fd in (('AGENTS_TALK_STDOUT_LOG', 1), ('AGENTS_TALK_STDERR_LOG', 2)):
+        path = os.environ.pop(name, '')
+        if not path: continue
+        handle = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_BINARY', 0), 0o644)
+        os.dup2(handle, fd); os.close(handle)
+        stream = io.TextIOWrapper(io.FileIO(fd, 'w', closefd=False), encoding='utf-8', errors='backslashreplace', line_buffering=True)
+        if fd == 1: sys.stdout = stream
+        else: sys.stderr = stream
+
 if __name__ == '__main__':
+    redirect_standard_streams()
     sys.exit(main())

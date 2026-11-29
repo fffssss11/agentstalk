@@ -342,6 +342,23 @@ class DistributionTests(unittest.TestCase):
             pid_file.write_bytes(saved)
             ps('stop.ps1')
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows background launcher')
+    def test_windows_launch_returns_while_output_is_piped(self):
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
+        def ps(script, *args):
+            return subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+                                   str(self.project / 'scripts' / script), '-Port', str(port), *args],
+                                  env=self.env, cwd=self.base, capture_output=True, timeout=90)
+        try:
+            # The service keeps running, yet the captured pipe must close when the launcher exits.
+            result = ps('launch.ps1', '-NoOpen')
+            self.assertEqual(result.returncode, 0, result.stderr.decode('utf-8', 'replace'))
+            with urllib.request.urlopen(f'http://127.0.0.1:{port}/api/health') as r:
+                self.assertEqual(json.load(r)['status'], 'ok')
+        finally:
+            ps('stop.ps1')
+
     @unittest.skipUnless(os.name == 'nt', 'Windows interpreter discovery')
     def test_windows_explicit_python_skips_fallback_launchers(self):
         script = self.base / 'interpreter-priority.ps1'
