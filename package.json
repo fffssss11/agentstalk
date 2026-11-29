@@ -8,13 +8,14 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test tests/support.test.cjs && node tests/browser.cjs && node tests/flow.cjs && node tests/instances.cjs && node tests/activity.cjs && node tests/workspace.cjs",
+    "test": "node --test tests/support.test.cjs && node tests/browser.cjs && node tests/flow.cjs && node tests/instances.cjs && node tests/activity.cjs && node tests/workspace.cjs && node tests/groupchat.cjs",
     "test:browser": "node tests/browser.cjs",
     "test:flow": "node tests/flow.cjs",
     "test:instances": "node tests/instances.cjs",
     "test:activity": "node tests/activity.cjs",
     "test:workspace": "node tests/workspace.cjs",
-    "check": "node --check web/js/util.js && node --check web/js/themes.js && node --check web/js/state.js && node --check web/js/sidebar.js && node --check web/js/capture.js && node --check web/js/stage.js && node --check web/js/chat.js && node --check web/js/panels.js && node --check web/js/flow.js && node --check web/js/settings.js && node --check web/js/main.js && node --check docs/promo/timeline.js && node --check docs/promo/render.cjs",
+    "test:groupchat": "node tests/groupchat.cjs",
+    "check": "node --check web/js/util.js && node --check web/js/themes.js && node --check web/js/state.js && node --check web/js/sidebar.js && node --check web/js/capture.js && node --check web/js/stage.js && node --check web/js/chat.js && node --check web/js/group.js && node --check web/js/panels.js && node --check web/js/flow.js && node --check web/js/settings.js && node --check web/js/main.js && node --check docs/promo/timeline.js && node --check docs/promo/render.cjs",
     "browser:install": "playwright install chromium"
   },
   "devDependencies": {

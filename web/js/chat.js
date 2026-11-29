@@ -2,6 +2,9 @@
 // Conversation: every board event is shown. "概要" keeps each to its gist; "详细" expands all.
 const TASK_TYPES=new Set(['task','claim','progress','done','review','blocked','reassign','workflow']);
 const TALK_TYPES=new Set(['say','plan','question','answer','decision']);
+// Conversation turns render as group-chat bubbles; protocol events stay compact rows.
+const BUBBLE_TYPES=new Set([...TALK_TYPES,'intervention']);
+let replyTo=null;
 let detailMode=readStorage('agents-talk.detail')==='full'?'full':'summary', chatFilter='all', intervene=false;
 const openOverrides=new Map(), messageNodes=new Map();
 let chatBaseline=null, newFlash=readStorage('agents-talk.flash')!=='off';
@@ -75,8 +78,32 @@ function detailHTML(m) {
   const meta=[m.task?`任务 ${esc(m.task)}${m.verdict?' · '+esc(m.verdict==='pass'?'通过':m.verdict):''}`:'',m.reviewer&&m.type!=='task'?`验收 ${esc(name(m.reviewer))}`:'',m.depends_on?.length?`依赖 ${esc(m.depends_on.join('、'))}`:'',m.reply_to?`回复 <code>${esc(m.reply_to)}</code>`:'',`编号 <code>${esc(m.id)}</code>`].filter(Boolean);
   return `${m.body?`<div class="message-body">${bodyHTML(m.body)}</div>`:''}${fields.length?`<dl class="fields">${fields.map(([k,v,c])=>`<dt>${k}</dt><dd class="${c||''}">${esc(v)}</dd>`).join('')}</dl>`:''}${m.files?.length?'<div class="message-files">'+m.files.map(f=>`<span class="file-chip">${esc(f)}</span>`).join('')+'</div>':''}<div class="meta-row">${meta.join('<span aria-hidden="true">·</span>')}</div>`;
 }
-function messageSig(m) {return JSON.stringify([name(m.from),state.agents[m.from]?.model||'',(m.to||[]).map(instanceLabel)]);}
+function messageSig(m) {return JSON.stringify([name(m.from),state.agents[m.from]?.model||'',(m.to||[]).map(instanceLabel),m.reply_to?quoteText(m.reply_to):'']);}
+const isBubble=m=>BUBBLE_TYPES.has(m.type)&&messageKind(m)!=='system';
+// Bubble preview keeps line breaks (unlike the one-line event gist) and folds code blocks.
+const bubbleText=text=>String(text||'').replace(/```[\s\S]*?```/g,' [代码] ').replace(/\n{3,}/g,'\n\n').trim();
+function findMessage(id) {return state.messages.find(m=>m.id===id);}
+function quoteText(id) {const q=findMessage(id);return q?`${name(q.from)}：${firstLine(q.body||q.summary||'')}`:'引用的消息不在已加载范围';}
+function quoteHTML(m) {return m.reply_to?`<button class="quote" type="button" data-jump="${esc(m.reply_to)}" title="跳到被引用的消息">${esc(quoteText(m.reply_to))}</button>`:'';}
+// Display-only read state from each listener's cursor; interventions keep explicit ACK receipts.
+function readersOf(m) {const cursors=state.read_cursors||{};return receiptTargets(m).filter(a=>a!==m.from&&cursors[a]>=m._i);}
+function readStateHTML(m) {
+  if(m.from!=='human'||m.type!=='say')return '';
+  const targets=receiptTargets(m), readers=readersOf(m);
+  if(!targets.length)return '';
+  const text=readers.length>=targets.length?'全部已读':readers.length?`${readers.length} 人已读`:'未读';
+  const title=targets.map(a=>name(a)+(readers.includes(a)?' 已读取':' 尚未读取')).join('，');
+  return `<span class="read-state ${readers.length>=targets.length?'all':readers.length?'some':''}" title="${esc(title)}。依据成员读取游标，仅供参考。">${text}</span>`;
+}
+function bubbleHTML(m) {
+  const instance=[state.agents[m.from]?.model||'',isExtraInstance(m.from)?m.from:''].filter(Boolean).join(' · ');
+  const recipients=(m.to||['all']).filter(x=>x!=='all');
+  const role=m.from!=='human'&&state.agents[m.from]?`<span class="role-tag" data-role="${esc(instanceRole(m.from))}">${esc(instanceRole(m.from))}</span>`:'';
+  const actions=`<div class="bubble-actions" role="group" aria-label="消息操作"><button type="button" data-msg-act="reply" title="引用回复">${icon('message','xs')}<span>回复</span></button>${m.from!=='human'&&state.agents[m.from]?`<button type="button" data-msg-act="mention" title="@ ${esc(name(m.from))}"><span>@</span></button>`:''}<button type="button" data-msg-act="copy" title="复制文字">${icon('copy','xs')}<span>复制</span></button></div>`;
+  return `<div class="bubble-row">${avatar(m.from,'md')}<div class="bubble-col"><div class="bubble-meta"><span class="message-author">${esc(name(m.from))}</span>${role}${instance?`<span class="message-instance" title="当前实例编号和模型标注；实际调用模型以 usage 来源为准">${esc(instance)}</span>`:''}${recipients.length?`<span class="message-recipient">→ ${esc(recipients.map(instanceLabel).join('、'))}</span>`:''}${badgeFor(m)}<span class="message-time" title="${esc(m.ts)}">${esc(clockTime(m.ts))}</span></div>${quoteHTML(m)}<div class="bubble"><button class="msg-line" type="button" aria-expanded="false" title="点击展开或收起"><span class="msg-gist">${esc(bubbleText(m.body))}</span></button><div class="msg-detail">${detailHTML(m)}</div></div>${m.attachments?.length?'<div class="message-attachments">'+m.attachments.map(mediaHTML).join('')+'</div>':''}${receiptsHTML(m)}${readStateHTML(m)}</div>${actions}</div>`;
+}
 function messageHTML(m) {
+  if(isBubble(m))return bubbleHTML(m);
   const kind=messageKind(m), {verb,gist}=eventSummary(m);
   const instance=[state.agents[m.from]?.model?'标注 '+state.agents[m.from].model:'',isExtraInstance(m.from)?m.from:''].filter(Boolean).join(' · ');
   const recipients=(m.to||['all']).filter(x=>x!=='all');
@@ -114,13 +141,18 @@ function renderMessages() {
       const kind=messageKind(m);
       const fresh=!el&&!baseline&&!chatBaseline.has(m.id);
       el=document.createElement('article');
-      el.className=`message ${kind}${m.type==='intervention'||m.type==='control'?' intervention':''}${fresh&&newFlash?' fresh':''}`;
+      el.className=`message ${kind}${isBubble(m)?' bubble-msg':''}${m.from==='human'?' mine':''}${m.type==='intervention'||m.type==='control'?' intervention':''}${fresh&&newFlash?' fresh':''}`;
       el.dataset.id=m.id;el.dataset.sender=m.from;el.dataset.type=m.type;el.dataset.client=m.from==='human'?'human':clientId(m.from);el.dataset.sig=sig;
       el.innerHTML=messageHTML(m);
       messageNodes.set(m.id,el);
     } else if(['intervention','control'].includes(m.type)) {
       const receipts=el.querySelector('.receipts'), html=receiptsHTML(m);
       if(receipts&&receipts.outerHTML!==html)receipts.outerHTML=html;
+    } else if(m.from==='human'&&m.type==='say') {
+      // Read state changes without a new board event; patch it in place.
+      const current=el.querySelector('.read-state'), html=readStateHTML(m);
+      if(current&&current.outerHTML!==html)current.outerHTML=html;
+      else if(!current&&html)el.querySelector('.bubble-col')?.insertAdjacentHTML('beforeend',html);
     }
     chatBaseline.add(m.id);
     const open=isOpen(m);
@@ -153,6 +185,15 @@ function setDetailMode(mode,{persist=true}={}) {
 $('messages').addEventListener('click',async e=>{
   const copy=e.target.closest('.copy-code');
   if(copy){e.preventDefault();e.stopPropagation();const ok=await copyText(copy.closest('.code-block').querySelector('code').textContent);copy.textContent=ok?'已复制':'请手动复制';setTimeout(()=>copy.textContent='复制',2000);return;}
+  const act=e.target.closest('[data-msg-act]');
+  if(act){
+    const m=findMessage(act.closest('.message').dataset.id);if(!m)return;
+    if(act.dataset.msgAct==='reply')setReply(m);
+    else if(act.dataset.msgAct==='mention')insertMention(m.from);
+    else {const ok=await copyText(m.body||'');toast(ok?'已复制消息文字。':'复制失败，请手动选择文字。',!ok);}
+    return;
+  }
+  const jump=e.target.closest('[data-jump]');if(jump){jumpToMessage(jump.dataset.jump);return;}
   const line=e.target.closest('.msg-line');if(!line)return;
   const article=line.closest('.message'), open=article.dataset.open!=='true';
   openOverrides.set(article.dataset.id,open);article.dataset.open=String(open);line.setAttribute('aria-expanded',String(open));
@@ -176,6 +217,74 @@ $('clear-filters').onclick=()=>{
 $('load-older').onclick=()=>{limit=Math.min(10000,limit+300);renderKey='';sync({fresh:true});};
 $('jump-latest').onclick=()=>{$('message-scroll').scrollTop=$('message-scroll').scrollHeight;$('jump-latest').hidden=true;};
 $('message-scroll').onscroll=()=>{const s=$('message-scroll');if(s.scrollHeight-s.scrollTop-s.clientHeight<90)$('jump-latest').hidden=true;};
+
+function jumpToMessage(id) {
+  const el=messageNodes.get(id);
+  if(!el?.isConnected){toast('被引用的消息不在当前筛选或已加载范围内，可清除筛选或加载更早的消息。',true);return;}
+  el.scrollIntoView({block:'center',behavior:reducedMotion()?'auto':'smooth'});
+  el.classList.remove('flash');void el.offsetWidth;el.classList.add('flash');
+}
+
+// Quote reply: one pending quote per draft session, sent as reply_to on talk messages.
+function setReply(m) {
+  replyTo=m?{id:m.id,session:selected}:null;draft.requestKey=null;
+  renderReply();if(m)focusComposer({});
+}
+function renderReply() {
+  const live=replyTo&&replyTo.session===selected;
+  $('reply-preview').hidden=!live;
+  $('reply-preview-text').textContent=live?'引用 '+quoteText(replyTo.id):'';
+}
+$('reply-cancel').onclick=()=>{setReply(null);$('message-body').focus();};
+
+// @mention: typing "@" offers participating members; picking one also sets the recipient.
+let mentionIndex=0, mentionItems=[];
+function mentionCandidates(query) {
+  const members=(state?.session.participants||[]).filter(id=>state.agents[id]);
+  const all=[{id:'all',label:'所有成员'},...members.map(id=>({id,label:name(id),hint:[instanceRole(id),state.agents[id].model].filter(Boolean).join(' · ')}))];
+  const q=query.toLocaleLowerCase();
+  // Prefix matches on the name or id rank before substring matches ("@Cod" → Codex before Claude Code).
+  const rank=c=>{const l=c.label.toLocaleLowerCase(), id=c.id.toLocaleLowerCase();return !q||l.startsWith(q)||id.startsWith(q)?0:l.includes(q)||id.includes(q)?1:2;};
+  return all.map(c=>[rank(c),c]).filter(([r])=>r<2).sort((a,b)=>a[0]-b[0]).map(([,c])=>c);
+}
+function mentionQuery() {
+  const el=$('message-body'), before=el.value.slice(0,el.selectionStart);
+  const hit=/(^|\s)@([^\s@]{0,24})$/.exec(before);
+  return hit?{query:hit[2],start:before.length-hit[2].length-1}:null;
+}
+function closeMention() {$('mention-pop').hidden=true;mentionItems=[];$('message-body').removeAttribute('aria-activedescendant');}
+function renderMention() {
+  const q=mentionQuery();
+  mentionItems=q?mentionCandidates(q.query):[];
+  if(!mentionItems.length){closeMention();return;}
+  mentionIndex=Math.min(mentionIndex,mentionItems.length-1);
+  $('mention-pop').innerHTML=mentionItems.map((c,i)=>`<button type="button" role="option" id="mention-${i}" class="mention-item" data-mention="${esc(c.id)}" aria-selected="${i===mentionIndex}">${c.id==='all'?`<span class="avatar sm" aria-hidden="true">@</span>`:avatar(c.id,'sm')}<span class="mention-name">${esc(c.label)}</span>${c.hint?`<span class="mention-hint">${esc(c.hint)}</span>`:''}</button>`).join('');
+  $('mention-pop').hidden=false;$('message-body').setAttribute('aria-activedescendant','mention-'+mentionIndex);
+}
+function pickMention(id) {
+  const el=$('message-body'), q=mentionQuery();
+  const label=id==='all'?'所有成员':name(id);
+  if(q){el.value=el.value.slice(0,q.start)+'@'+label+' '+el.value.slice(el.selectionStart);const caret=q.start+label.length+2;el.setSelectionRange(caret,caret);}
+  closeMention();
+  if([...$('recipient-select').options].some(o=>o.value===id&&!o.disabled))$('recipient-select').value=id;
+  saveDraft();draft.requestKey=null;autosizeComposer();updateComposer();el.focus();
+}
+function insertMention(id) {
+  focusComposer({to:id});
+  const el=$('message-body'), tag='@'+name(id)+' ';
+  if(!el.value.includes(tag)){const at=el.selectionStart??el.value.length;el.value=el.value.slice(0,at)+(at&&!/\s$/.test(el.value.slice(0,at))?' ':'')+tag+el.value.slice(at);}
+  saveDraft();draft.requestKey=null;autosizeComposer();
+}
+$('mention-pop').addEventListener('mousedown',e=>e.preventDefault());
+$('mention-pop').addEventListener('click',e=>{const b=e.target.closest('[data-mention]');if(b)pickMention(b.dataset.mention);});
+$('message-body').addEventListener('keydown',e=>{
+  if($('mention-pop').hidden||e.isComposing||e.keyCode===229)return;
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();mentionIndex=(mentionIndex+(e.key==='ArrowDown'?1:mentionItems.length-1))%mentionItems.length;renderMention();}
+  else if((e.key==='Enter'&&!e.ctrlKey&&!e.metaKey)||e.key==='Tab'){e.preventDefault();e.stopImmediatePropagation();pickMention(mentionItems[mentionIndex].id);}
+  else if(e.key==='Escape'){e.preventDefault();closeMention();}
+});
+$('message-body').addEventListener('blur',()=>setTimeout(closeMention,120));
+$('message-body').addEventListener('click',()=>{if(!$('mention-pop').hidden)renderMention();});
 
 // Composer.
 function updateComposer() {
@@ -216,8 +325,9 @@ function setTab(media) {
 function setIntervene(on) {if(operations.has(selected))return;intervene=on;draft.requestKey=null;updateComposer();}
 function openSideTab(tab) {
   if(phoneLayout.matches){setMobileTab(tab==='chat'?'chat':tab);return;}
-  if(uiView!=='live')setView('live');
-  setSidePanel(true);setSideTab(tab);
+  if(!['live','chat'].includes(uiView))setView(homeView());
+  if(uiView==='live'||tab!=='chat')setSidePanel(true);
+  setSideTab(tab);
 }
 function focusComposer({to,intervene:urgent}={}) {
   openSideTab('chat');
@@ -245,6 +355,8 @@ $('message-form').addEventListener('submit',async e=>{
   errorAt('composer-error');
   const data={session:op.session,type:mediaTab?'task':intervene?'intervention':'say',to:[mediaTab?$('media-recipient').value:$('recipient-select').value],body,attachments:op.draft.attachments.map(a=>a.id)};
   if(mediaTab)data.kind=$('media-kind').value;
+  const quoting=!mediaTab&&replyTo?.session===op.session?replyTo.id:null;
+  if(quoting)data.reply_to=quoting;
   const signature=JSON.stringify(data);
   if(!op.draft.requestKey||op.draft.requestPayload!==signature)op.draft.requestKey=crypto.randomUUID();
   op.draft.requestPayload=signature;data.request_id=op.draft.requestKey;
@@ -255,12 +367,13 @@ $('message-form').addEventListener('submit',async e=>{
     op.draft.body='';op.draft.attachments=[];op.draft.requestKey=null;
     writeStorage('agents-talk.draft.'+op.session,'');
     if(draft===op.draft) {$('message-body').value='';autosizeComposer();renderAttachments();}
+    if(quoting&&replyTo?.id===quoting){replyTo=null;renderReply();}
     if(isCurrent(op)) {toast(data.kind?'媒体任务已创建，等待成员接单。':data.type==='intervention'?'干预已发布，等待成员确认。':'消息已发布。');if(data.type==='intervention')intervene=false;renderKey='';await sync({fresh:true});}
   } catch(e) {if(isCurrent(op))errorAt('composer-error',e.message);}
   finally {endOperation(op);}
 });
 function autosizeComposer() {const el=$('message-body');el.style.height='auto';el.style.height=Math.min(220,Math.max(60,el.scrollHeight))+'px';}
-$('message-body').addEventListener('input',()=>{saveDraft();draft.requestKey=null;autosizeComposer();});
+$('message-body').addEventListener('input',()=>{saveDraft();draft.requestKey=null;autosizeComposer();mentionIndex=0;renderMention();});
 $('message-body').addEventListener('keydown',e=>{if(!e.isComposing&&e.keyCode!==229&&(e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();$('message-form').requestSubmit();}});
 $('message-body').addEventListener('paste',e=>{
   const files=[...(e.clipboardData?.files||[])];if(!files.length)return;
